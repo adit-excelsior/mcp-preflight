@@ -2,13 +2,9 @@
 
 [![CI](https://github.com/adit-excelsior/mcp-preflight/actions/workflows/ci.yml/badge.svg)](https://github.com/adit-excelsior/mcp-preflight/actions/workflows/ci.yml)
 
-A fast, **zero-dependency Python CLI** that audits **Model Context Protocol (MCP)** configuration files (`mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `claude_desktop_config.json`) for plaintext secrets, unpinned packages, overly broad filesystem access, and unsafe auto-approvals before they hit Git or production.
+A fast, **zero-dependency Python CLI** that audits **Model Context Protocol (MCP)** configuration files (`mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `claude_desktop_config.json`) for plaintext secrets, unpinned packages, privileged flags, overly broad filesystem access, and unsafe auto-approvals before they hit Git or production.
 
 Outputs clean terminal reports, JSON, and **SARIF 2.1.0** for native GitHub Code Scanning alerts.
-
-## Why mcp-preflight?
-
-Teams adopting MCP servers across Cursor, VS Code, Claude Desktop, and coding agents routinely commit hardcoded tokens, run unpinned `npx -y` commands (supply-chain risk), or grant filesystem servers access to `/` or `~`. `mcp-preflight` catches those issues in milliseconds in local pre-commit hooks or CI/CD pipelines with zero external dependencies.
 
 ## Built-in Rules
 
@@ -22,6 +18,8 @@ Teams adopting MCP servers across Cursor, VS Code, Claude Desktop, and coding ag
 | `MCP006` | Warning | Unpinned `uvx` package or Docker image (`:latest` or untagged) |
 | `MCP007` | Warning | Shell wrapper execution (`bash -c`, `sh -c`, `cmd /c`, `powershell -c`) |
 | `MCP008` | Error | Invalid JSON or server entry missing both `command` and `url` |
+| `MCP009` | Error | Elevated privileges (`sudo`, Docker `--privileged`, `--network host`, or Docker socket mount) |
+| `MCP010` | Warning | Wildcard network bind (`0.0.0.0`) exposing local MCP server to the LAN |
 
 ## Quick Start
 
@@ -32,8 +30,8 @@ cd mcp-preflight
 # Audit the bundled sample config
 python mcp_preflight.py examples/mcp.json
 
-# Scan an entire repository for MCP configs and fail CI on errors
-python mcp_preflight.py . --fail-on-error
+# Scan an entire repo, suppress specific warnings, and fail CI on errors
+python mcp_preflight.py . --ignore MCP005 --fail-on-error
 
 # Export SARIF 2.1.0 for GitHub Code Scanning
 python mcp_preflight.py . --format sarif > mcp-results.sarif
@@ -46,6 +44,25 @@ pip install .
 mcp-preflight examples/mcp.json
 ```
 
+## Use as a GitHub Action
+
+```yaml
+- uses: adit-excelsior/mcp-preflight@v0.2.0
+  with:
+    path: "."
+    fail-on-error: "true"
+```
+
+## Use with pre-commit
+
+```yaml
+repos:
+  - repo: https://github.com/adit-excelsior/mcp-preflight
+    rev: v0.2.0
+    hooks:
+      - id: mcp-preflight
+```
+
 ## Run Tests
 
 ```bash
@@ -54,7 +71,7 @@ python -m unittest discover -s tests -v
 
 ## Contributing
 
-New rules, editor config schemas, and edge-case fixes are welcome. Open an issue or pull request to contribute.
+See [CONTRIBUTING.md](CONTRIBUTING.md). Issues, new rules, and pull requests are welcome.
 
 ## License
 

@@ -1,0 +1,6 @@
+- id: mcp-preflight
+  name: Audit MCP configuration files
+  description: Zero-dependency security and hygiene linter for MCP JSON configs
+  entry: mcp-preflight --fail-on-error
+  language: python
+  files: '(^|/)(\.?mcp|claude_desktop_config|cline_mcp_settings|mcp_config)\.json$'

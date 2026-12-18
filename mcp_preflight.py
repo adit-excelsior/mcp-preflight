@@ -13,10 +13,10 @@ import re
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from urllib.parse import urlparse
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 DEFAULT_FILENAMES = {
     "mcp.json",
@@ -34,7 +34,7 @@ SECRET_PATTERNS = [
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "AWS Access Key ID"),
     (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "Google API key"),
     (re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"), "Slack token"),
-    (re.compile(r"\bglpat-[0-9A-Za-z_-]{20,}\b"), "GitLab PAT"),
+    (re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}\b"), "GitLab PAT"),
     (re.compile(r"\bhf_[A-Za-z0-9]{20,}\b"), "Hugging Face token"),
 ]
 
@@ -65,6 +65,7 @@ BROAD_PATHS = {
 }
 
 SHELL_COMMANDS = {"sh", "bash", "zsh", "fish", "cmd", "cmd.exe", "powershell", "pwsh"}
+PRIVILEGE_COMMANDS = {"sudo", "doas", "runas"}
 DANGEROUS_AUTO_ALLOW_RE = re.compile(
     r"(^\*$|shell|exec|command|bash|delete|remove|rm_|write_file|eval)",
     re.IGNORECASE,
@@ -110,6 +111,16 @@ RULE_METADATA = {
         "name": "InvalidServerDefinition",
         "short": "MCP server entry is missing required command or URL",
         "severity": "error",
+    },
+    "MCP009": {
+        "name": "ElevatedPrivileges",
+        "short": "MCP server runs with sudo or privileged Docker flags",
+        "severity": "error",
+    },
+    "MCP010": {
+        "name": "WildcardNetworkBind",
+        "short": "MCP server binds to 0.0.0.0 exposing it beyond localhost",
+        "severity": "warning",
     },
 }
 
@@ -161,7 +172,6 @@ def strip_jsonc(raw: str) -> str:
         out.append(ch)
         i += 1
     cleaned = "".join(out)
-    # Remove trailing commas before } or ]
     cleaned = re.sub(r",\s*([}\]])", r"\1", cleaned)
     return cleaned
 
@@ -181,7 +191,6 @@ def check_secret_value(key: str, value: Any) -> Optional[str]:
     val = value.strip()
     if not val or is_placeholder(val):
         return None
-    # Handle "Bearer <token>"
     token_part = val
     if val.lower().startswith("bearer "):
         token_part = val[7:].strip()
@@ -199,9 +208,7 @@ def check_secret_value(key: str, value: Any) -> Optional[str]:
 
 
 def has_npm_version_pin(pkg: str) -> bool:
-    """Return True if an npm package specifier pins a version (not @latest)."""
     if pkg.startswith("@"):
-        # Scoped package: @scope/name@1.2.3
         parts = pkg.split("@")
         if len(parts) < 3:
             return False
@@ -224,9 +231,7 @@ def extract_servers(data: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
-def audit_server(
-    rel_path: str, server_name: str, cfg: Any
-) -> List[Finding]:
+def audit_server(rel_path: str, server_name: str, cfg: Any) -> List[Finding]:
     findings: List[Finding] = []
     if not isinstance(cfg, dict):
         findings.append(
@@ -286,44 +291,50 @@ def audit_server(
                     )
                 )
 
-    if isinstance(args, list):
-        for arg in args:
-            if not isinstance(arg, str):
-                continue
-            for pattern, label in SECRET_PATTERNS:
-                if pattern.search(arg):
-                    findings.append(
-                        Finding(
-                            rule_id="MCP001",
-                            severity="error",
-                            file=rel_path,
-                            server=server_name,
-                            message=f"Detected {label} in server arguments. Pass secrets via environment variables instead.",
-                        )
-                    )
-                    break
+    str_args = [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
 
-    # MCP002: Broad filesystem paths in args
-    if isinstance(args, list):
-        for arg in args:
-            if not isinstance(arg, str):
-                continue
-            norm = arg.strip()
-            if norm in BROAD_PATHS or re.match(r"^[A-Za-z]:[\\/]$", norm):
+    for arg in str_args:
+        for pattern, label in SECRET_PATTERNS:
+            if pattern.search(arg):
                 findings.append(
                     Finding(
-                        rule_id="MCP002",
+                        rule_id="MCP001",
                         severity="error",
                         file=rel_path,
                         server=server_name,
-                        message=f"Overly broad filesystem path '{norm}' passed in args. Restrict to a dedicated project directory.",
+                        message=f"Detected {label} in server arguments. Pass secrets via environment variables instead.",
                     )
                 )
+                break
 
-    # MCP003: Insecure remote HTTP URL
+    # MCP002: Broad filesystem paths in args
+    for arg in str_args:
+        norm = arg.strip()
+        if norm in BROAD_PATHS or re.match(r"^[A-Za-z]:[\\/]$", norm):
+            findings.append(
+                Finding(
+                    rule_id="MCP002",
+                    severity="error",
+                    file=rel_path,
+                    server=server_name,
+                    message=f"Overly broad filesystem path '{norm}' passed in args. Restrict to a dedicated project directory.",
+                )
+            )
+
+    # MCP003: Insecure remote HTTP URL & MCP010: 0.0.0.0 bind
     if isinstance(url, str) and url.strip():
         parsed = urlparse(url.strip())
         host = (parsed.hostname or "").lower()
+        if host == "0.0.0.0":
+            findings.append(
+                Finding(
+                    rule_id="MCP010",
+                    severity="warning",
+                    file=rel_path,
+                    server=server_name,
+                    message=f"Endpoint '{url}' targets 0.0.0.0. Bind to 127.0.0.1/localhost unless network exposure is intended.",
+                )
+            )
         if parsed.scheme.lower() == "http" and host not in {"localhost", "127.0.0.1", "::1"}:
             findings.append(
                 Finding(
@@ -334,6 +345,28 @@ def audit_server(
                     message=f"Remote MCP endpoint '{url}' uses unencrypted HTTP. Use HTTPS for non-localhost endpoints.",
                 )
             )
+
+    # MCP010: 0.0.0.0 bind in args or env
+    if any("0.0.0.0" in a for a in str_args):
+        findings.append(
+            Finding(
+                rule_id="MCP010",
+                severity="warning",
+                file=rel_path,
+                server=server_name,
+                message="Server arguments bind to 0.0.0.0 (all interfaces). Prefer 127.0.0.1 to avoid exposing local MCP tools over the LAN.",
+            )
+        )
+    elif isinstance(env, dict) and any(isinstance(v, str) and v.strip() == "0.0.0.0" for v in env.values()):
+        findings.append(
+            Finding(
+                rule_id="MCP010",
+                severity="warning",
+                file=rel_path,
+                server=server_name,
+                message="Environment variable sets bind address to 0.0.0.0. Prefer 127.0.0.1 unless remote access is required.",
+            )
+        )
 
     # MCP004: Dangerous auto-approve / alwaysAllow
     for allow_key in ("alwaysAllow", "autoApprove"):
@@ -354,7 +387,18 @@ def audit_server(
     # Command-specific checks
     if isinstance(command, str) and command.strip():
         cmd_base = Path(command.strip()).name.lower()
-        str_args = [a for a in args if isinstance(a, str)] if isinstance(args, list) else []
+
+        # MCP009: Elevated privileges (sudo / doas / runas)
+        if cmd_base in PRIVILEGE_COMMANDS:
+            findings.append(
+                Finding(
+                    rule_id="MCP009",
+                    severity="error",
+                    file=rel_path,
+                    server=server_name,
+                    message=f"Server runs with elevated privilege command '{cmd_base}'. Run MCP servers with least privilege.",
+                )
+            )
 
         # MCP005: Unpinned npx package
         if cmd_base in {"npx", "npx.cmd"}:
@@ -382,7 +426,7 @@ def audit_server(
                     )
                 )
 
-        # MCP006: Unpinned uvx package or Docker image
+        # MCP006: Unpinned uvx package
         if cmd_base in {"uvx", "uvx.exe"}:
             pkg_arg = None
             skip_next = False
@@ -408,12 +452,54 @@ def audit_server(
                     )
                 )
 
+        # Docker checks: MCP006 (unpinned image) & MCP009 (--privileged / --network=host / root mount)
         if cmd_base in {"docker", "docker.exe"} and "run" in str_args:
             run_idx = str_args.index("run")
-            # Walk args after 'run' to find the image name
+            after_run = str_args[run_idx + 1 :]
+            if "--privileged" in after_run:
+                findings.append(
+                    Finding(
+                        rule_id="MCP009",
+                        severity="error",
+                        file=rel_path,
+                        server=server_name,
+                        message="Docker MCP server runs with '--privileged'. Drop privileged mode and grant only minimal capabilities.",
+                    )
+                )
+            for idx_a, tok in enumerate(after_run):
+                if tok in {"--network=host", "--net=host"} or (
+                    tok in {"--network", "--net"}
+                    and idx_a + 1 < len(after_run)
+                    and after_run[idx_a + 1] == "host"
+                ):
+                    findings.append(
+                        Finding(
+                            rule_id="MCP009",
+                            severity="error",
+                            file=rel_path,
+                            server=server_name,
+                            message="Docker MCP server uses host networking ('--network host'). Isolate container networking.",
+                        )
+                    )
+                if tok in {"-v", "--volume"} and idx_a + 1 < len(after_run):
+                    vol = after_run[idx_a + 1]
+                    if vol.startswith("/:") or vol.startswith("/var/run/docker.sock"):
+                        findings.append(
+                            Finding(
+                                rule_id="MCP009",
+                                severity="error",
+                                file=rel_path,
+                                server=server_name,
+                                message=f"Docker volume mount '{vol}' exposes host root or Docker socket.",
+                            )
+                        )
+
             image = None
             i = run_idx + 1
-            flags_with_value = {"-e", "--env", "-v", "--volume", "-p", "--publish", "--name", "--network", "-w", "--workdir", "--env-file", "-u", "--user"}
+            flags_with_value = {
+                "-e", "--env", "-v", "--volume", "-p", "--publish",
+                "--name", "--network", "--net", "-w", "--workdir", "--env-file", "-u", "--user",
+            }
             while i < len(str_args):
                 tok = str_args[i]
                 if tok in flags_with_value:
@@ -556,6 +642,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Output format (default: text)",
     )
     parser.add_argument(
+        "--ignore",
+        default="",
+        help="Comma-separated list of rule IDs to suppress (e.g., MCP005,MCP006)",
+    )
+    parser.add_argument(
         "--fail-on-error",
         action="store_true",
         help="Exit with code 1 if any 'error' findings exist",
@@ -577,11 +668,14 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Error: path not found: {target}", file=sys.stderr)
         return 2
 
+    ignored: Set[str] = {r.strip().upper() for r in args.ignore.split(",") if r.strip()}
     root = target.parent if target.is_file() else target
     files = discover_files(target)
     all_findings: List[Finding] = []
     for f in files:
         all_findings.extend(audit_file(f, root))
+
+    all_findings = [f for f in all_findings if f.rule_id.upper() not in ignored]
 
     if args.format == "json":
         print(json.dumps([asdict(f) for f in all_findings], indent=2))

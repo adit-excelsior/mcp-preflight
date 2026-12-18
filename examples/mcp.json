@@ -8,7 +8,7 @@
     },
     "github": {
       "command": "docker",
-      "args": ["run", "-i", "--rm", "ghcr.io/github/github-mcp-server:latest"],
+      "args": ["run", "--privileged", "-i", "--rm", "ghcr.io/github/github-mcp-server:latest"],
       "env": {
         "GITHUB_PERSONAL_ACCESS_TOKEN": "hardcoded_sample_credential_12345"
       }
@@ -18,6 +18,10 @@
       "headers": {
         "Authorization": "Bearer hardcoded_bearer_sample_999"
       }
+    },
+    "local-sse": {
+      "command": "python3",
+      "args": ["server.py", "--host", "0.0.0.0", "--port", "8080"]
     },
     "shell-helper": {
       "command": "bash",

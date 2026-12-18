@@ -1,0 +1,38 @@
+name: "MCP Preflight Security Linter"
+description: "Audit Model Context Protocol (MCP) configs for secrets, unpinned packages, privileged flags, and unsafe permissions"
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  path:
+    description: "File or directory path to scan for MCP configs"
+    required: false
+    default: "."
+  format:
+    description: "Output format: text, json, or sarif"
+    required: false
+    default: "text"
+  ignore:
+    description: "Comma-separated rule IDs to suppress (e.g., MCP005,MCP006)"
+    required: false
+    default: ""
+  fail-on-error:
+    description: "Fail workflow if error-level findings exist"
+    required: false
+    default: "true"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run mcp-preflight
+      shell: bash
+      run: |
+        ARGS=("${{ inputs.path }}" "--format" "${{ inputs.format }}")
+        if [ -n "${{ inputs.ignore }}" ]; then
+          ARGS+=("--ignore" "${{ inputs.ignore }}")
+        fi
+        if [ "${{ inputs.fail-on-error }}" = "true" ]; then
+          ARGS+=("--fail-on-error")
+        fi
+        python3 "${{ github.action_path }}/mcp_preflight.py" "${ARGS[@]}"
